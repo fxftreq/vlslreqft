@@ -563,9 +563,15 @@ firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
 const auth = firebase.auth();
 
+const EMPLOYEE_MGMT_ACCESS = [
+  "julanguinto@gmail.com",
+  "jonie.kabigting@iqor.com",
+  "trevorbarry.imatong@iqor.com"
+];
+
 const currentUser = JSON.parse(localStorage.getItem("currentUser") || "null");
 if (!currentUser) { alert("Please login first"); location.href = "index.html"; }
-if (String(currentUser?.email || "").toLowerCase() !== "julanguinto@gmail.com") {
+if (!EMPLOYEE_MGMT_ACCESS.includes(String(currentUser?.email || "").toLowerCase())) {
   alert("You are not authorized to access this page.");
   location.href = "admin.html";
 }
@@ -1230,6 +1236,18 @@ async function confirmDelete() {
   const btn = $("umDeleteConfirmBtn");
   const errEl = $("umDeleteError");
   errEl.textContent = "";
+
+const protectedEmails = ["julanguinto@gmail.com"];
+const blocked = users.filter(u =>
+  protectedEmails.includes(String(u.email || "").toLowerCase())
+);
+if (blocked.length) {
+  errEl.textContent = "The main admin account cannot be deleted.";
+  btn.disabled = false;
+  btn.classList.remove("loading");
+  return;
+}
+
   btn.disabled = true;
   btn.classList.add("loading");
 
