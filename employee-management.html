@@ -282,6 +282,7 @@ body{font-family:"Inter",Arial,sans-serif;background:var(--bg);color:var(--text)
       <div class="page-intro">
         <h1>Employee Management</h1>
         <p>Manage roles, regions, account status, and password recovery in one place.</p>
+        <div id="umScopeBadge" style="margin-top:10px;"></div>
       </div>
 
       <section class="um-stats" aria-label="User overview">
@@ -563,6 +564,11 @@ firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
 const auth = firebase.auth();
 
+const $ = id => document.getElementById(id);
+
+/* ============================================================
+   ACCESS CONTROL — who can even open this page
+   ============================================================ */
 const EMPLOYEE_MGMT_ACCESS = [
   "julanguinto@gmail.com",
   "jonie.kabigting@iqor.com",
@@ -576,6 +582,76 @@ if (!EMPLOYEE_MGMT_ACCESS.includes(String(currentUser?.email || "").toLowerCase(
   location.href = "admin.html";
 }
 
+/* ============================================================
+   ADMIN CAPABILITIES — who can manage which role
+   ============================================================ */
+const ADMIN_CAPABILITIES = {
+  "julanguinto@gmail.com":        { canManageTeamLeaders: true, canManageManagers: true },
+  "trevorbarry.imatong@iqor.com": { canManageTeamLeaders: true, canManageManagers: true },
+  "jonie.kabigting@iqor.com":     { canManageTeamLeaders: true, canManageManagers: false }
+};
+
+const PROTECTED_EMAILS = ["julanguinto@gmail.com"];
+
+const currentAdminEmail = String(currentUser?.email || "").toLowerCase();
+const adminCaps = ADMIN_CAPABILITIES[currentAdminEmail]
+  || { canManageTeamLeaders: false, canManageManagers: false };
+
+function canManageRole(role) {
+  if (role === "manager")     return adminCaps.canManageManagers;
+  if (role === "team_leader") return adminCaps.canManageTeamLeaders;
+  return false;
+}
+
+function canManageUser(user) {
+  return Boolean(user) && canManageRole(user.roleType);
+}
+
+function canDeleteUser(user) {
+  if (!canManageUser(user)) return false;
+  return !PROTECTED_EMAILS.includes(String(user?.email || "").toLowerCase());
+}
+
+function allowedRoles() {
+  return Object.keys(COLLECTIONS).filter(canManageRole);
+}
+
+function populateRoleOptions(selectedRole) {
+  const sel = $("umFieldRole");
+  if (!sel) return;
+
+  const opts = [];
+  if (adminCaps.canManageTeamLeaders) opts.push('<option value="team_leader">Team Leader</option>');
+  if (adminCaps.canManageManagers)    opts.push('<option value="manager">Manager</option>');
+
+  sel.innerHTML = `<option value="">Select role…</option>${opts.join("")}`;
+
+  if (!opts.length) {
+    sel.disabled = true;
+    sel.value = "";
+    return;
+  }
+
+  if (opts.length === 1) {
+    sel.disabled = true;
+    sel.value = adminCaps.canManageTeamLeaders ? "team_leader" : "manager";
+    return;
+  }
+
+  sel.disabled = false;
+  sel.value = selectedRole || "";
+}
+
+function renderScopeBadge() {
+  const el = $("umScopeBadge");
+  if (!el) return;
+  const parts = [];
+  if (adminCaps.canManageTeamLeaders) parts.push("Team Leaders");
+  if (adminCaps.canManageManagers)    parts.push("Managers");
+  const label = parts.length ? `You can manage: ${parts.join(" · ")}` : "View only access";
+  el.innerHTML = `<span style="display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;background:#f6f4fe;border:1px solid #e0d8f5;color:#4d148c;font-size:12px;font-weight:700;"><i class="fa-solid fa-shield-halved"></i>${esc(label)}</span>`;
+}
+
 const state = {
   users: [],
   selected: new Set(),
@@ -584,8 +660,6 @@ const state = {
   deleting: null,
   loaded: false
 };
-
-const $ = id => document.getElementById(id);
 
 function esc(v) {
   return String(v ?? "").replace(/[&<>"']/g, c => ({
@@ -677,6 +751,47 @@ function hideLoader() {
 }
 
 /* ============================================================
+   AUTH ACCOUNT CREATION (default password)
+   ============================================================ */
+const DEFAULT_PASSWORD = "fedex1";
+let _creatorAuth = null;
+
+function getCreatorAuth() {
+  if (_creatorAuth) return _creatorAuth;
+  const app = firebase.apps.find(a => a.name === "account-creator")
+    || firebase.initializeApp(firebaseConfig, "account-creator");
+  _creatorAuth = app.auth();
+  return _creatorAuth;
+}
+
+async function createAuthAccount(email, password = DEFAULT_PASSWORD) {
+  const creatorAuth = getCreatorAuth();
+  await creatorAuth.setPersistence(firebase.auth.Auth.Persistence.NONE).catch(() => {});
+  try {
+    const cred = await creatorAuth.createUserWithEmailAndPassword(email, password);
+    const uid = cred.user ? cred.user.uid : null;
+    await creatorAuth.signOut().catch(() => {});
+    return { created: true, exists: false, uid };
+  } catch (err) {
+    await creatorAuth.signOut().catch(() => {});
+    const code = String(err && err.code || "").toLowerCase();
+    if (code.includes("email-already-in-use")) return { created: false, exists: true, uid: null };
+    throw err;
+  }
+}
+
+function describeAuthError(err) {
+  const code = String(err && err.code || "").toLowerCase();
+  if (code.includes("operation-not-allowed")) return "Email/Password sign-in is disabled. Enable it in Firebase Console → Authentication → Sign-in method.";
+  if (code.includes("invalid-email")) return "That email address is not valid for Firebase Auth.";
+  if (code.includes("weak-password")) return `The default password "${DEFAULT_PASSWORD}" is too weak for Firebase.`;
+  if (code.includes("network")) return "Network error while creating the login account. Try again.";
+  if (code.includes("api-key")) return "API key rejected. Check the Firebase config.";
+  if (code.includes("permission-denied")) return "Permission denied creating the Auth account. Check your Firebase Auth settings.";
+  return describeError(err);
+}
+
+/* ============================================================
    LOAD — merge leave_users + manager_leave_user
    ============================================================ */
 let tlSnap = null, mgrSnap = null;
@@ -759,47 +874,6 @@ db.collection(COLLECTIONS.manager).onSnapshot(
 );
 
 setTimeout(hideLoader, 5000);
-
-/* ============================================================
-   AUTH ACCOUNT CREATION (default password)
-   ============================================================ */
-const DEFAULT_PASSWORD = "fedex1";
-let _creatorAuth = null;
-
-function getCreatorAuth() {
-  if (_creatorAuth) return _creatorAuth;
-  const app = firebase.apps.find(a => a.name === "account-creator")
-    || firebase.initializeApp(firebaseConfig, "account-creator");
-  _creatorAuth = app.auth();
-  return _creatorAuth;
-}
-
-async function createAuthAccount(email, password = DEFAULT_PASSWORD) {
-  const creatorAuth = getCreatorAuth();
-  await creatorAuth.setPersistence(firebase.auth.Auth.Persistence.NONE).catch(() => {});
-  try {
-    const cred = await creatorAuth.createUserWithEmailAndPassword(email, password);
-    const uid = cred.user ? cred.user.uid : null;
-    await creatorAuth.signOut().catch(() => {});
-    return { created: true, exists: false, uid };
-  } catch (err) {
-    await creatorAuth.signOut().catch(() => {});
-    const code = String(err && err.code || "").toLowerCase();
-    if (code.includes("email-already-in-use")) return { created: false, exists: true, uid: null };
-    throw err;
-  }
-}
-
-function describeAuthError(err) {
-  const code = String(err && err.code || "").toLowerCase();
-  if (code.includes("operation-not-allowed")) return "Email/Password sign-in is disabled. Enable it in Firebase Console → Authentication → Sign-in method.";
-  if (code.includes("invalid-email")) return "That email address is not valid for Firebase Auth.";
-  if (code.includes("weak-password")) return `The default password "${DEFAULT_PASSWORD}" is too weak for Firebase.`;
-  if (code.includes("network")) return "Network error while creating the login account. Try again.";
-  if (code.includes("api-key")) return "API key rejected. Check the Firebase config.";
-  if (code.includes("permission-denied")) return "Permission denied creating the Auth account. Check your Firebase Auth settings.";
-  return describeError(err);
-}
 
 /* ============================================================
    STATS
@@ -889,10 +963,29 @@ function rowHtml(u) {
   const statusClass = u.active ? "um-pill-status-active" : "um-pill-status-inactive";
   const statusLabel = u.active ? "Active" : "Inactive";
 
+  const canEdit = canManageUser(u);
+  const canDelete = canDeleteUser(u);
+
+  const actions = canEdit
+    ? `
+          <button type="button" class="um-row-action warn" data-reset="${esc(u.email || "")}" title="Send password reset email">
+            <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3"/><path d="M3 4v5h5"/></svg>
+            <span>Reset</span>
+          </button>
+          <button type="button" class="um-row-action" data-edit="${esc(u.id)}" title="Edit user">
+            <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            <span>Edit</span>
+          </button>
+          ${canDelete ? `
+          <button type="button" class="um-row-action danger" data-delete="${esc(u.id)}" title="Delete user">
+            <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M6 6v14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6"/><path d="M10 11v6M14 11v6"/></svg>
+          </button>` : ""}`
+    : `<span class="um-row-action" style="cursor:default;color:#b1b2c4;" title="You don't have permission to manage this role"><i class="fa-solid fa-lock"></i><span>View only</span></span>`;
+
   return `
     <tr data-id="${esc(u.id)}" class="${isSelected ? "is-selected" : ""}">
       <td class="um-col-check">
-        <input type="checkbox" class="um-checkbox" data-check="${esc(u.id)}" ${isSelected ? "checked" : ""} aria-label="Select ${esc(u.name)}">
+        <input type="checkbox" class="um-checkbox" data-check="${esc(u.id)}" ${isSelected ? "checked" : ""} ${canEdit ? "" : "disabled"} aria-label="Select ${esc(u.name)}">
       </td>
       <td>
         <div class="um-user-cell">
@@ -911,19 +1004,7 @@ function rowHtml(u) {
       <td><span class="um-pill ${getRegionPillClass(region)}">${esc(region)}</span></td>
       <td><span class="um-pill ${statusClass}">${esc(statusLabel)}</span></td>
       <td class="um-col-actions">
-        <div class="um-row-actions">
-          <button type="button" class="um-row-action warn" data-reset="${esc(u.email || "")}" title="Send password reset email">
-            <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3"/><path d="M3 4v5h5"/></svg>
-            <span>Reset</span>
-          </button>
-          <button type="button" class="um-row-action" data-edit="${esc(u.id)}" title="Edit user">
-            <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-            <span>Edit</span>
-          </button>
-          <button type="button" class="um-row-action danger" data-delete="${esc(u.id)}" title="Delete user">
-            <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M6 6v14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6"/><path d="M10 11v6M14 11v6"/></svg>
-          </button>
-        </div>
+        <div class="um-row-actions">${actions}</div>
       </td>
     </tr>
   `;
@@ -962,19 +1043,28 @@ function bindRowEvents() {
   document.querySelectorAll("#umTableBody [data-edit]").forEach(btn => {
     btn.addEventListener("click", () => {
       const user = state.users.find(u => u.id === btn.dataset.edit);
-      if (user) openEditModal(user);
+      if (!user) return;
+      if (!canManageUser(user)) { showToast("You don't have permission to manage this role.", "error"); return; }
+      openEditModal(user);
     });
   });
 
   document.querySelectorAll("#umTableBody [data-delete]").forEach(btn => {
     btn.addEventListener("click", () => {
       const user = state.users.find(u => u.id === btn.dataset.delete);
-      if (user) openDeleteModal([user]);
+      if (!user) return;
+      if (!canDeleteUser(user)) { showToast("You don't have permission to delete this user.", "error"); return; }
+      openDeleteModal([user]);
     });
   });
 
   document.querySelectorAll("#umTableBody [data-reset]").forEach(btn => {
-    btn.addEventListener("click", () => resetPassword(btn.dataset.reset));
+    btn.addEventListener("click", () => {
+      const email = btn.dataset.reset;
+      const user = state.users.find(u => String(u.email || "").toLowerCase() === String(email).toLowerCase());
+      if (user && !canManageUser(user)) { showToast("You don't have permission to manage this role.", "error"); return; }
+      resetPassword(email);
+    });
   });
 }
 
@@ -983,7 +1073,8 @@ function syncSelectionUI() {
   const count = $("umBulkCount");
   const selectAll = $("umSelectAll");
   const visible = filteredUsers();
-  const selectedVisible = visible.filter(u => state.selected.has(u.id)).length;
+  const manageableVisible = visible.filter(canManageUser);
+  const selectedVisible = manageableVisible.filter(u => state.selected.has(u.id)).length;
 
   if (state.selected.size > 0) {
     bar.hidden = false;
@@ -993,8 +1084,9 @@ function syncSelectionUI() {
   }
 
   if (selectAll) {
-    selectAll.checked = visible.length > 0 && selectedVisible === visible.length;
-    selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visible.length;
+    selectAll.disabled = manageableVisible.length === 0;
+    selectAll.checked = manageableVisible.length > 0 && selectedVisible === manageableVisible.length;
+    selectAll.indeterminate = selectedVisible > 0 && selectedVisible < manageableVisible.length;
   }
 }
 
@@ -1019,8 +1111,9 @@ function openAddModal() {
   $("umFieldEmail").value = "";
   $("umFieldEmail").disabled = false;
   $("umEmailHint").innerHTML = `A login account is created automatically with the default password <strong>${esc(DEFAULT_PASSWORD)}</strong>.`;
-  $("umFieldRole").value = "";
-  $("umFieldRole").disabled = false;
+
+  populateRoleOptions("");
+
   $("umFieldRegion").value = "Philippines";
   $("umFieldActive").checked = true;
   $("umRoleHint").textContent = "Team Leaders live in leave_users. Managers live in manager_leave_user.";
@@ -1032,6 +1125,11 @@ function openAddModal() {
 }
 
 function openEditModal(user) {
+  if (!canManageUser(user)) {
+    showToast("You don't have permission to manage this role.", "error");
+    return;
+  }
+
   state.editing = user;
   $("umModalKicker").textContent = "EDIT EMPLOYEE";
   $("umModalTitle").textContent = "Edit User";
@@ -1046,11 +1144,14 @@ function openEditModal(user) {
   $("umFieldEmail").disabled = true;
   $("umEmailHint").textContent = "Email is tied to the Firebase Auth account and can't be changed here.";
 
-  $("umFieldRole").value = user.roleType;
+  populateRoleOptions(user.roleType);
 
   if (isLockedRole(user)) {
     $("umFieldRole").disabled = true;
     $("umRoleHint").textContent = "This user has a hardcoded display role. Contact the developer to change it.";
+  } else if (allowedRoles().length <= 1) {
+    $("umFieldRole").disabled = true;
+    $("umRoleHint").textContent = "Your account can only manage " + (adminCaps.canManageTeamLeaders ? "Team Leaders." : "Managers.");
   } else {
     $("umFieldRole").disabled = false;
     $("umRoleHint").textContent = "Changing role will move this user between Team Leaders and Managers.";
@@ -1087,6 +1188,7 @@ async function saveUser(e) {
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return (errEl.textContent = "Enter a valid email address.");
   if (!role)  return (errEl.textContent = "Please select a role.");
   if (!region) return (errEl.textContent = "Please select a region.");
+  if (!canManageRole(role)) return (errEl.textContent = "You don't have permission to manage that role.");
 
   const btn = $("umSubmitBtn");
   btn.disabled = true;
@@ -1107,15 +1209,18 @@ async function saveUser(e) {
     }
 
     if (editingId && editing) {
+      if (!canManageUser(editing)) {
+        errEl.textContent = "You don't have permission to manage this user.";
+        return;
+      }
+
       const oldRole = editing.roleType;
       const roleChanged = oldRole !== role;
 
       if (roleChanged) {
-        // Role change → move the document to the new collection
         const targetCollection = COLLECTIONS[role];
         if (!targetCollection) { errEl.textContent = "Invalid role."; return; }
 
-        // Preserve every existing field (createdAt, authUid, balances, etc.)
         const { id, _collection, _collections, _displayRole, roleType, ...rest } = editing;
         const payload = {
           ...rest,
@@ -1127,10 +1232,8 @@ async function saveUser(e) {
           active
         };
 
-        // 1) Write to the target collection, keeping the same doc ID
         await db.collection(targetCollection).doc(editingId).set(payload);
 
-        // 2) Delete from all old collections (skips the target)
         const oldCollections = editing._collections || [editing._collection];
         for (const col of oldCollections) {
           if (col !== targetCollection) {
@@ -1141,7 +1244,6 @@ async function saveUser(e) {
 
         showToast(`Updated ${fullName} and moved to ${role === "manager" ? "Managers" : "Team Leaders"}.`, "success");
       } else {
-        // Same role — update in place
         await db.collection(editing._collection).doc(editingId).update({
           name: fullName,
           firstName: first,
@@ -1153,11 +1255,9 @@ async function saveUser(e) {
         showToast(`Updated ${fullName}.`, "success");
       }
     } else {
-      // ADD
       const collection = COLLECTIONS[role];
       if (!collection) { errEl.textContent = "Invalid role."; return; }
 
-      // 1) Create the Firebase Auth login account (default password)
       let authResult;
       try {
         authResult = await createAuthAccount(email);
@@ -1167,7 +1267,6 @@ async function saveUser(e) {
         return;
       }
 
-      // 2) Write the employee record
       await db.collection(collection).add({
         name: fullName,
         firstName: first,
@@ -1201,6 +1300,13 @@ async function saveUser(e) {
    DELETE
    ============================================================ */
 function openDeleteModal(users) {
+  const manageable = (users || []).filter(canDeleteUser);
+  if (!manageable.length) {
+    showToast("You don't have permission to delete these users.", "error");
+    return;
+  }
+  users = manageable;
+
   state.deleting = { users };
   const input = $("umDeleteConfirmInput");
   const btn = $("umDeleteConfirmBtn");
@@ -1236,20 +1342,15 @@ async function confirmDelete() {
   const btn = $("umDeleteConfirmBtn");
   const errEl = $("umDeleteError");
   errEl.textContent = "";
-
-const protectedEmails = ["julanguinto@gmail.com"];
-const blocked = users.filter(u =>
-  protectedEmails.includes(String(u.email || "").toLowerCase())
-);
-if (blocked.length) {
-  errEl.textContent = "The main admin account cannot be deleted.";
-  btn.disabled = false;
-  btn.classList.remove("loading");
-  return;
-}
-
   btn.disabled = true;
   btn.classList.add("loading");
+
+  if (!users.every(canDeleteUser)) {
+    errEl.textContent = "You don't have permission to delete these users.";
+    btn.disabled = false;
+    btn.classList.remove("loading");
+    return;
+  }
 
   try {
     const batch = db.batch();
@@ -1286,16 +1387,24 @@ async function bulkAction(action) {
   }
 
   if (action === "delete") {
-    const users = state.users.filter(u => ids.includes(u.id));
-    openDeleteModal(users);
+    const selectedUsers = state.users.filter(u => ids.includes(u.id));
+    const manageable = selectedUsers.filter(canDeleteUser);
+    if (!manageable.length) {
+      showToast("You don't have permission to delete the selected users.", "error");
+      return;
+    }
+    if (manageable.length < selectedUsers.length) {
+      showToast(`Skipped ${selectedUsers.length - manageable.length} protected/ineligible user(s).`, "error");
+    }
+    openDeleteModal(manageable);
     return;
   }
 
   if (action === "activate" || action === "deactivate") {
     const target = action === "activate";
-    const users = state.users.filter(u => ids.includes(u.id) && u.active !== target);
+    const users = state.users.filter(u => ids.includes(u.id) && canManageUser(u) && u.active !== target);
     if (!users.length) {
-      showToast(`All selected users are already ${target ? "active" : "inactive"}.`, "success");
+      showToast(`No manageable selected users need to be ${target ? "active" : "inactive"}.`, "success");
       return;
     }
     try {
@@ -1320,6 +1429,11 @@ async function bulkAction(action) {
    ============================================================ */
 async function resetPassword(email) {
   if (!email) return;
+  const target = state.users.find(u => String(u.email || "").toLowerCase() === String(email).toLowerCase());
+  if (target && !canManageUser(target)) {
+    showToast("You don't have permission to manage this role.", "error");
+    return;
+  }
   if (!confirm(`Send a password reset email to ${email}?`)) return;
 
   try {
@@ -1369,6 +1483,8 @@ function exportCsv() {
 /* ============================================================
    WIRE EVENTS
    ============================================================ */
+renderScopeBadge();
+
 $("umAddUserBtn").addEventListener("click", openAddModal);
 $("umEmptyAddBtn").addEventListener("click", openAddModal);
 $("umExportBtn").addEventListener("click", exportCsv);
@@ -1396,7 +1512,7 @@ $("umSort").addEventListener("change", e => {
 });
 
 $("umSelectAll").addEventListener("change", e => {
-  const visible = filteredUsers();
+  const visible = filteredUsers().filter(canManageUser);
   if (e.target.checked) visible.forEach(u => state.selected.add(u.id));
   else visible.forEach(u => state.selected.delete(u.id));
   renderTable();
