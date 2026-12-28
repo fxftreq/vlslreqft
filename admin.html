@@ -698,10 +698,17 @@ if(!currentUser){
   location.href = "index.html";
 }
 
-const isJulAdmin =
-  String(currentUser?.email || "").toLowerCase() === "julanguinto@gmail.com";
+const EMPLOYEE_MGMT_ACCESS = [
+  "julanguinto@gmail.com",
+  "jonie.kabigting@iqor.com",
+  "trevorbarry.imatong@iqor.com"
+];
 
-if (isJulAdmin) {
+const hasEmployeeMgmtAccess = EMPLOYEE_MGMT_ACCESS.includes(
+  String(currentUser?.email || "").toLowerCase()
+);
+
+if (hasEmployeeMgmtAccess) {
   const employeeManagementBtn = document.getElementById("employeeManagementBtn");
   if (employeeManagementBtn) {
     employeeManagementBtn.style.display = "flex";
