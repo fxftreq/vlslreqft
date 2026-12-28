@@ -591,11 +591,27 @@ const ADMIN_CAPABILITIES = {
   "jonie.kabigting@iqor.com":     { canManageTeamLeaders: true, canManageManagers: false }
 };
 
-const PROTECTED_EMAILS = ["julanguinto@gmail.com"];
+// Only these admins can touch god-tier (Super Saiyan God) accounts.
+// Joni is intentionally excluded — he must never be able to edit/delete/reset
+// julanguinto@gmail.com (or Trevor, or himself).
+const GOD_TIER_MANAGERS = [
+  "julanguinto@gmail.com",
+  "trevorbarry.imatong@iqor.com"
+];
+
+// Accounts that can never be deleted by anyone.
+const PROTECTED_EMAILS = [
+  "julanguinto@gmail.com",
+  "trevorbarry.imatong@iqor.com"
+];
 
 const currentAdminEmail = String(currentUser?.email || "").toLowerCase();
 const adminCaps = ADMIN_CAPABILITIES[currentAdminEmail]
   || { canManageTeamLeaders: false, canManageManagers: false };
+
+function isGodTierUser(user) {
+  return Boolean(user) && user?._displayRole?.value === "super_saiyan_god";
+}
 
 function canManageRole(role) {
   if (role === "manager")     return adminCaps.canManageManagers;
@@ -604,10 +620,16 @@ function canManageRole(role) {
 }
 
 function canManageUser(user) {
-  return Boolean(user) && canManageRole(user.roleType);
+  if (!user) return false;
+  // God-tier accounts may only be managed by god-tier managers (Jul & Trevor).
+  if (isGodTierUser(user) && !GOD_TIER_MANAGERS.includes(currentAdminEmail)) {
+    return false;
+  }
+  return canManageRole(user.roleType);
 }
 
 function canDeleteUser(user) {
+  if (!user) return false;
   if (!canManageUser(user)) return false;
   return !PROTECTED_EMAILS.includes(String(user?.email || "").toLowerCase());
 }
@@ -965,9 +987,11 @@ function rowHtml(u) {
 
   const canEdit = canManageUser(u);
   const canDelete = canDeleteUser(u);
+  const godTier = isGodTierUser(u);
 
-  const actions = canEdit
-    ? `
+  let actions;
+  if (canEdit) {
+    actions = `
           <button type="button" class="um-row-action warn" data-reset="${esc(u.email || "")}" title="Send password reset email">
             <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3"/><path d="M3 4v5h5"/></svg>
             <span>Reset</span>
@@ -979,8 +1003,12 @@ function rowHtml(u) {
           ${canDelete ? `
           <button type="button" class="um-row-action danger" data-delete="${esc(u.id)}" title="Delete user">
             <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M6 6v14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6"/><path d="M10 11v6M14 11v6"/></svg>
-          </button>` : ""}`
-    : `<span class="um-row-action" style="cursor:default;color:#b1b2c4;" title="You don't have permission to manage this role"><i class="fa-solid fa-lock"></i><span>View only</span></span>`;
+          </button>` : ""}`;
+  } else if (godTier) {
+    actions = `<span class="um-row-action" style="cursor:default;color:#8a8ca8;" title="This admin account is protected"><i class="fa-solid fa-shield-halved"></i><span>Protected</span></span>`;
+  } else {
+    actions = `<span class="um-row-action" style="cursor:default;color:#b1b2c4;" title="You don't have permission to manage this role"><i class="fa-solid fa-lock"></i><span>View only</span></span>`;
+  }
 
   return `
     <tr data-id="${esc(u.id)}" class="${isSelected ? "is-selected" : ""}">
@@ -1044,7 +1072,7 @@ function bindRowEvents() {
     btn.addEventListener("click", () => {
       const user = state.users.find(u => u.id === btn.dataset.edit);
       if (!user) return;
-      if (!canManageUser(user)) { showToast("You don't have permission to manage this role.", "error"); return; }
+      if (!canManageUser(user)) { showToast("You don't have permission to manage this account.", "error"); return; }
       openEditModal(user);
     });
   });
@@ -1053,7 +1081,7 @@ function bindRowEvents() {
     btn.addEventListener("click", () => {
       const user = state.users.find(u => u.id === btn.dataset.delete);
       if (!user) return;
-      if (!canDeleteUser(user)) { showToast("You don't have permission to delete this user.", "error"); return; }
+      if (!canDeleteUser(user)) { showToast("You don't have permission to delete this account.", "error"); return; }
       openDeleteModal([user]);
     });
   });
@@ -1062,7 +1090,7 @@ function bindRowEvents() {
     btn.addEventListener("click", () => {
       const email = btn.dataset.reset;
       const user = state.users.find(u => String(u.email || "").toLowerCase() === String(email).toLowerCase());
-      if (user && !canManageUser(user)) { showToast("You don't have permission to manage this role.", "error"); return; }
+      if (user && !canManageUser(user)) { showToast("You don't have permission to manage this account.", "error"); return; }
       resetPassword(email);
     });
   });
@@ -1126,7 +1154,7 @@ function openAddModal() {
 
 function openEditModal(user) {
   if (!canManageUser(user)) {
-    showToast("You don't have permission to manage this role.", "error");
+    showToast("You don't have permission to manage this account.", "error");
     return;
   }
 
@@ -1210,7 +1238,7 @@ async function saveUser(e) {
 
     if (editingId && editing) {
       if (!canManageUser(editing)) {
-        errEl.textContent = "You don't have permission to manage this user.";
+        errEl.textContent = "You don't have permission to manage this account.";
         return;
       }
 
@@ -1302,7 +1330,7 @@ async function saveUser(e) {
 function openDeleteModal(users) {
   const manageable = (users || []).filter(canDeleteUser);
   if (!manageable.length) {
-    showToast("You don't have permission to delete these users.", "error");
+    showToast("You don't have permission to delete these accounts.", "error");
     return;
   }
   users = manageable;
@@ -1346,7 +1374,7 @@ async function confirmDelete() {
   btn.classList.add("loading");
 
   if (!users.every(canDeleteUser)) {
-    errEl.textContent = "You don't have permission to delete these users.";
+    errEl.textContent = "You don't have permission to delete these accounts.";
     btn.disabled = false;
     btn.classList.remove("loading");
     return;
@@ -1390,11 +1418,11 @@ async function bulkAction(action) {
     const selectedUsers = state.users.filter(u => ids.includes(u.id));
     const manageable = selectedUsers.filter(canDeleteUser);
     if (!manageable.length) {
-      showToast("You don't have permission to delete the selected users.", "error");
+      showToast("You don't have permission to delete the selected accounts.", "error");
       return;
     }
     if (manageable.length < selectedUsers.length) {
-      showToast(`Skipped ${selectedUsers.length - manageable.length} protected/ineligible user(s).`, "error");
+      showToast(`Skipped ${selectedUsers.length - manageable.length} protected/ineligible account(s).`, "error");
     }
     openDeleteModal(manageable);
     return;
@@ -1431,7 +1459,7 @@ async function resetPassword(email) {
   if (!email) return;
   const target = state.users.find(u => String(u.email || "").toLowerCase() === String(email).toLowerCase());
   if (target && !canManageUser(target)) {
-    showToast("You don't have permission to manage this role.", "error");
+    showToast("You don't have permission to manage this account.", "error");
     return;
   }
   if (!confirm(`Send a password reset email to ${email}?`)) return;
